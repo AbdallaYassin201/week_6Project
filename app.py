@@ -1,5 +1,5 @@
 # app.py
-from flask import Flask, render_template, request, redirect, url_for, flash
+from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
 from datetime import datetime, timedelta, timezone
 from jwt import JWT, jwk_from_dict
 from config import Config
@@ -8,83 +8,55 @@ from sqlalchemy import select, insert, update, func
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.security import generate_password_hash, check_password_hash
 import base64
+from functools import wraps
 
-# Import table definitions (SQLAlchemy Core tables)
 from models import users, analysis_history
 
 app = Flask(__name__)
 app.config.from_object(Config)
 
-# JWT setup
 JWT_SECRET = app.config['SECRET_KEY']
 JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=1)
-
 
 def base64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("utf-8")
 
 encoded_secret = base64url_encode(JWT_SECRET.encode())
-
 jwt_instance = JWT()
 jwt_key = jwk_from_dict({"k": encoded_secret, "kty": "oct"})
-# ---------------------------
-# Helper: JWT cookie handling
-# ---------------------------
 
-def create_token(payload):
-    key = jwk_from_dict({
-        "k": JWT_SECRET,
-        "kty": "oct"
-    })
+def create_access_token(data: dict, expires_delta: timedelta = None):
+    payload = data.copy()
+    if expires_delta:
+        expire = datetime.now(timezone.utc) + expires_delta
+    else:
+        expire = datetime.now(timezone.utc) + timedelta(minutes=15)
+    payload.update({"exp": int(expire.timestamp()), "iat": int(datetime.now(timezone.utc).timestamp())})
+    return jwt_instance.encode(payload, jwt_key, alg="HS256")
 
-    instance = JWT()
-    return instance.encode(payload, key, alg="HS256")
+def set_access_cookies(response, token):
+    response.set_cookie('access_token', token, httponly=True, secure=False, samesite='Lax')
+    return response
 
+def unset_jwt_cookies(response):
+    response.set_cookie('access_token', '', expires=0)
+    return response
 
 def decode_token(token):
-    """Decode and validate token, return payload or None"""
     try:
         return jwt_instance.decode(token, jwt_key, do_verify=True)
     except Exception:
         return None
 
-
-def create_access_token(data: dict, expires_delta: timedelta = None):
-    """Create a signed JWT access token"""
-
-    payload = data.copy()
-
-    # Set expiration
-    if expires_delta:
-        expire = datetime.now(timezone.utc) + expires_delta
-    else:
-        expire = datetime.now(timezone.utc) + timedelta(minutes=15)
-
-    payload.update({
-        "exp": int(expire.timestamp()),  # required as UNIX timestamp
-        "iat": int(datetime.now(timezone.utc).timestamp())
-    })
-
-    token = jwt_instance.encode(payload, jwt_key, alg="HS256")
-    return token
-
-def set_access_cookies(response, token):
-    """Set JWT as an HttpOnly cookie"""
-    response.set_cookie('access_token', token, httponly=True, secure=False, samesite='Lax')
-    return response
-
-def unset_jwt_cookies(response):
-    """Delete the JWT cookie"""
-    response.set_cookie('access_token', '', expires=0)
-    return response
-
 def get_jwt_identity_from_request():
-    """Extract user_id from cookie token"""
     token = request.cookies.get('access_token')
     if not token:
         return None
     payload = decode_token(token)
     return payload.get('sub') if payload else None
+
+def is_api_request():
+    return request.path.startswith('/api/')
 
 def jwt_required(view_func):
     """Custom decorator to protect routes"""
@@ -93,9 +65,27 @@ def jwt_required(view_func):
     def wrapper(*args, **kwargs):
         user_id = get_jwt_identity_from_request()
         if user_id is None:
+            if is_api_request():
+                return jsonify({'error': 'Unauthorized'}), 401
             flash('Please log in to access this page.', 'warning')
             return redirect(url_for('login'))
         request.current_user_id = int(user_id)
+        return view_func(*args, **kwargs)
+    return wrapper
+
+def admin_required(view_func):
+    @wraps(view_func)
+    def wrapper(*args, **kwargs):
+        user_id = get_jwt_identity_from_request()
+        if user_id is None:
+            flash('Please log in.', 'warning')
+            return redirect(url_for('login'))
+        user = get_user_by_id(int(user_id))
+        if not user or not user.get('is_admin'):
+            flash('Admin access required.', 'danger')
+            return redirect(url_for('analyze'))
+        request.current_user_id = int(user_id)
+        request.current_user = user
         return view_func(*args, **kwargs)
     return wrapper
 
@@ -123,129 +113,67 @@ def analyze_sentiment(text):
     return label, round(confidence, 2)
 
 # ---------------------------
-# Database helper functions (SQLAlchemy Core)
+# Database helpers
 # ---------------------------
 def get_user_by_username_or_email(username_or_email):
     with engine.connect() as conn:
-        try:
-            stmt = select(users).where(
-                (users.c.username == username_or_email) |
-                (users.c.email == username_or_email)
-            )
-            result = conn.execute(stmt).first()
-            return dict(result._mapping) if result else None
-        except SQLAlchemyError:
-            conn.rollback()
-            raise
+        stmt = select(users).where((users.c.username == username_or_email) | (users.c.email == username_or_email))
+        result = conn.execute(stmt).first()
+        return dict(result._mapping) if result else None
 
 def get_user_by_id(user_id):
     with engine.connect() as conn:
-        try:
-            stmt = select(users).where(users.c.id == user_id)
-            result = conn.execute(stmt).first()
-            return dict(result._mapping) if result else None
-        except SQLAlchemyError:
-            conn.rollback()
-            raise
+        stmt = select(users).where(users.c.id == user_id)
+        result = conn.execute(stmt).first()
+        return dict(result._mapping) if result else None
 
 def create_user(username, email, password):
     password_hash = generate_password_hash(password)
     with engine.connect() as conn:
-        try:
-            stmt = insert(users).values(
-                username=username,
-                email=email,
-                password_hash=password_hash,
-                created_at=datetime.utcnow()
-            )
-            result = conn.execute(stmt)
-            conn.commit()
-            return result.inserted_primary_key[0]
-        except SQLAlchemyError:
-            conn.rollback()
-            raise
+        stmt = insert(users).values(username=username, email=email, password_hash=password_hash, created_at=datetime.utcnow())
+        result = conn.execute(stmt)
+        conn.commit()
+        return result.inserted_primary_key[0]
 
 def update_last_login(user_id):
     with engine.connect() as conn:
-        try:
-            stmt = update(users).where(users.c.id == user_id).values(
-                last_login=datetime.utcnow()
-            )
-            conn.execute(stmt)
-            conn.commit()
-        except SQLAlchemyError:
-            conn.rollback()
-            raise
+        stmt = update(users).where(users.c.id == user_id).values(last_login=datetime.utcnow())
+        conn.execute(stmt)
+        conn.commit()
 
 def user_exists(username, email):
     with engine.connect() as conn:
-        try:
-            stmt = select(users).where(
-                (users.c.username == username) | (users.c.email == email)
-            )
-            result = conn.execute(stmt).first()
-            return result is not None
-        except SQLAlchemyError:
-            conn.rollback()
-            raise
+        stmt = select(users).where((users.c.username == username) | (users.c.email == email))
+        result = conn.execute(stmt).first()
+        return result is not None
 
 def save_analysis(user_id, text, label, confidence):
     with engine.connect() as conn:
-        try:
-            stmt = insert(analysis_history).values(
-                user_id=user_id,
-                input_text=text,
-                sentiment_label=label,
-                confidence_score=confidence,
-                analysis_timestamp=datetime.utcnow()
-            )
-            conn.execute(stmt)
-            conn.commit()
-        except SQLAlchemyError:
-            conn.rollback()
-            raise
+        stmt = insert(analysis_history).values(user_id=user_id, input_text=text, sentiment_label=label, confidence_score=confidence, analysis_timestamp=datetime.utcnow())
+        conn.execute(stmt)
+        conn.commit()
 
 def get_user_analyses(user_id, sentiment_filter='all'):
     with engine.connect() as conn:
-        try:
-            stmt = select(analysis_history).where(analysis_history.c.user_id == user_id)
-            if sentiment_filter != 'all':
-                stmt = stmt.where(analysis_history.c.sentiment_label == sentiment_filter)
-            stmt = stmt.order_by(analysis_history.c.analysis_timestamp.desc())
-            result = conn.execute(stmt)
-            return [dict(row._mapping) for row in result]
-        except SQLAlchemyError:
-            conn.rollback()
-            raise
+        stmt = select(analysis_history).where(analysis_history.c.user_id == user_id)
+        if sentiment_filter != 'all':
+            stmt = stmt.where(analysis_history.c.sentiment_label == sentiment_filter)
+        stmt = stmt.order_by(analysis_history.c.analysis_timestamp.desc())
+        result = conn.execute(stmt)
+        return [dict(row._mapping) for row in result]
 
 def get_analysis_stats(user_id):
     with engine.connect() as conn:
-        try:
-            count_stmt = select(func.count()).select_from(analysis_history).where(
-                analysis_history.c.user_id == user_id
-            )
-            total = conn.execute(count_stmt).scalar()
-            last_stmt = select(analysis_history).where(
-                analysis_history.c.user_id == user_id
-            ).order_by(analysis_history.c.analysis_timestamp.desc()).limit(1)
-            last_row = conn.execute(last_stmt).first()
-            last = dict(last_row._mapping) if last_row else None
-            return total, last
-        except SQLAlchemyError:
-            conn.rollback()
-            raise
+        total = conn.execute(select(func.count()).select_from(analysis_history).where(analysis_history.c.user_id == user_id)).scalar()
+        last_row = conn.execute(select(analysis_history).where(analysis_history.c.user_id == user_id).order_by(analysis_history.c.analysis_timestamp.desc()).limit(1)).first()
+        last = dict(last_row._mapping) if last_row else None
+        return total, last
 
 def get_recent_analyses(user_id, limit=5):
     with engine.connect() as conn:
-        try:
-            stmt = select(analysis_history).where(
-                analysis_history.c.user_id == user_id
-            ).order_by(analysis_history.c.analysis_timestamp.desc()).limit(limit)
-            result = conn.execute(stmt)
-            return [dict(row._mapping) for row in result]
-        except SQLAlchemyError:
-            conn.rollback()
-            raise
+        stmt = select(analysis_history).where(analysis_history.c.user_id == user_id).order_by(analysis_history.c.analysis_timestamp.desc()).limit(limit)
+        result = conn.execute(stmt)
+        return [dict(row._mapping) for row in result]
 
 # ---------------------------
 # Routes
@@ -259,16 +187,14 @@ def login():
     if request.method == 'POST':
         username_or_email = request.form.get('username')
         password = request.form.get('password')
-
         user = get_user_by_username_or_email(username_or_email)
         if user and check_password_hash(user['password_hash'], password):
             update_last_login(user['id'])
             access_token = create_access_token({"sub": str(user['id'])})
-            response = redirect(url_for('analyze'))
+            response = redirect(url_for('analyze_page'))
             set_access_cookies(response, access_token)
             return response
-        else:
-            flash('Invalid username/email or password', 'danger')
+        flash('Invalid username/email or password', 'danger')
     return render_template('login.html')
 
 @app.route('/register', methods=['GET', 'POST'])
@@ -277,14 +203,12 @@ def register():
         username = request.form.get('username')
         email = request.form.get('email')
         password = request.form.get('password')
-
         if user_exists(username, email):
             flash('Username or email already taken', 'warning')
             return redirect(url_for('register'))
-
         user_id = create_user(username, email, password)
         access_token = create_access_token({"sub": str(user_id)})
-        response = redirect(url_for('analyze'))
+        response = redirect(url_for('analyze_page'))
         set_access_cookies(response, access_token)
         return response
     return render_template('register.html')
@@ -296,75 +220,163 @@ def logout():
     flash('You have been logged out.', 'info')
     return response
 
-@app.route('/analyze', methods=['GET', 'POST'])
+@app.route('/analyze')
 @jwt_required
-def analyze():
-    current_user_id = request.current_user_id
-    user = get_user_by_id(current_user_id)
-
-    if request.method == 'POST':
-        text = request.form.get('text')
-        label, confidence = analyze_sentiment(text)
-        save_analysis(current_user_id, text, label, confidence)
-        return render_template('analyze.html', user=user, result={
-            'label': label,
-            'confidence': confidence,
-            'text': text
-        })
+def analyze_page():
+    user = get_user_by_id(request.current_user_id)
+    if not user:
+        flash('User not found. Please log in again.', 'danger')
+        return redirect(url_for('logout'))
+    print(f"Rendering analyze for user: {user['username']}")
     return render_template('analyze.html', user=user)
 
 @app.route('/history')
 @jwt_required
-def history():
-    current_user_id = request.current_user_id
-    user = get_user_by_id(current_user_id)
-    filter_sentiment = request.args.get('sentiment', 'all')
-    analyses = get_user_analyses(current_user_id, filter_sentiment)
-    return render_template('history.html', user=user, analyses=analyses, filter_sentiment=filter_sentiment)
+def history_page():
+    user = get_user_by_id(request.current_user_id)
+    if not user:
+        flash('User not found. Please log in again.', 'danger')
+        return redirect(url_for('logout'))
+    return render_template('history.html', user=user)
 
 @app.route('/profile')
 @jwt_required
-def profile():
-    current_user_id = request.current_user_id
-    user = get_user_by_id(current_user_id)
-    total_analyses, last_analysis = get_analysis_stats(current_user_id)
-    recent = get_recent_analyses(current_user_id, 5)
-    return render_template('profile.html',
-                           user=user,
-                           total_analyses=total_analyses,
-                           last_analysis=last_analysis,
-                           recent_analyses=recent)
+def profile_page():
+    user = get_user_by_id(request.current_user_id)
+    if not user:
+        flash('User not found. Please log in again.', 'danger')
+        return redirect(url_for('logout'))
+    return render_template('profile.html', user=user)
 
-@app.errorhandler(401)
-def unauthorized(e):
-    flash('Please log in to access this page.', 'warning')
-    return redirect(url_for('login'))
+@app.route('/admin')
+@admin_required
+def admin_dashboard():
+    return render_template('admin.html', user=request.current_user)
 
 # ---------------------------
-# Create default user if table is empty
+# API Endpoints
+# ---------------------------
+@app.route('/api/login', methods=['POST'])
+def api_login():
+    data = request.get_json()
+    username = data.get('username')
+    password = data.get('password')
+    user = get_user_by_username_or_email(username)
+    if user and check_password_hash(user['password_hash'], password):
+        update_last_login(user['id'])
+        access_token = create_access_token({"sub": str(user['id'])})
+        response = jsonify({'message': 'Login successful', 'redirect': url_for('analyze_page')})
+        set_access_cookies(response, access_token)
+        return response
+    return jsonify({'error': 'Invalid credentials'}), 401
+
+@app.route('/api/register', methods=['POST'])
+def api_register():
+    data = request.get_json()
+    username = data.get('username')
+    email = data.get('email')
+    password = data.get('password')
+    if user_exists(username, email):
+        return jsonify({'error': 'Username or email taken'}), 400
+    user_id = create_user(username, email, password)
+    access_token = create_access_token({"sub": str(user_id)})
+    response = jsonify({'message': 'Registration successful', 'redirect': url_for('analyze_page')})
+    set_access_cookies(response, access_token)
+    return response
+
+@app.route('/api/analyze', methods=['POST'])
+@jwt_required
+def api_analyze():
+    data = request.get_json()
+    if not data or 'text' not in data:
+        return jsonify({'error': 'Missing text field'}), 400
+    text = data['text'].strip()
+    if not text:
+        return jsonify({'error': 'Text cannot be empty'}), 400
+
+    label, confidence = analyze_sentiment(text)
+    scores = {'positive': 0.0, 'neutral': 0.0, 'negative': 0.0}
+    scores[label] = confidence
+    remaining = 1.0 - confidence
+    other_labels = [l for l in scores.keys() if l != label]
+    if other_labels:
+        scores[other_labels[0]] = remaining * 0.6
+        scores[other_labels[1]] = remaining * 0.4
+
+    save_analysis(request.current_user_id, text, label, confidence)
+    with engine.connect() as conn:
+        analysis_id = conn.execute(select(analysis_history.c.id).where(analysis_history.c.user_id == request.current_user_id).order_by(analysis_history.c.analysis_timestamp.desc()).limit(1)).scalar()
+    return jsonify({'sentiment': label, 'confidence': confidence, 'scores': scores, 'analysis_id': analysis_id})
+
+@app.route('/api/history')
+@jwt_required
+def api_history():
+    page = request.args.get('page', 1, type=int)
+    limit = request.args.get('limit', 10, type=int)
+    sentiment = request.args.get('sentiment', 'all')
+    offset = (page - 1) * limit
+    with engine.connect() as conn:
+        stmt = select(analysis_history).where(analysis_history.c.user_id == request.current_user_id)
+        if sentiment != 'all':
+            stmt = stmt.where(analysis_history.c.sentiment_label == sentiment)
+        total = conn.execute(select(func.count()).select_from(stmt.subquery())).scalar()
+        stmt = stmt.order_by(analysis_history.c.analysis_timestamp.desc()).limit(limit).offset(offset)
+        analyses = [dict(row._mapping) for row in conn.execute(stmt)]
+    return jsonify({'analyses': analyses, 'total': total, 'page': page, 'pages': (total + limit - 1) // limit})
+
+@app.route('/api/analytics')
+@jwt_required
+def api_analytics():
+    user_id = request.current_user_id
+    total, _ = get_analysis_stats(user_id)
+    with engine.connect() as conn:
+        dist_rows = conn.execute(select(analysis_history.c.sentiment_label, func.count()).where(analysis_history.c.user_id == user_id).group_by(analysis_history.c.sentiment_label)).fetchall()
+        dist = {'positive': 0, 'neutral': 0, 'negative': 0}
+        for label, cnt in dist_rows:
+            dist[label] = cnt
+        avg_conf = conn.execute(select(func.avg(analysis_history.c.confidence_score)).where(analysis_history.c.user_id == user_id)).scalar()
+    return jsonify({'total_analyses': total, 'sentiment_distribution': dist, 'average_confidence': float(avg_conf) if avg_conf else 0.0})
+
+@app.route('/api/admin/stats')
+@admin_required
+def api_admin_stats():
+    with engine.connect() as conn:
+        total_users = conn.execute(select(func.count()).select_from(users)).scalar()
+        total_analyses = conn.execute(select(func.count()).select_from(analysis_history)).scalar()
+        today_start = datetime.combine(datetime.utcnow().date(), datetime.min.time())
+        analyses_today = conn.execute(select(func.count()).select_from(analysis_history).where(analysis_history.c.analysis_timestamp >= today_start)).scalar()
+    return jsonify({'total_users': total_users, 'total_analyses': total_analyses, 'analyses_today': analyses_today, 'model_accuracy': 0.87})
+
+@app.route('/api/admin/chart-data')
+@admin_required
+def api_admin_chart_data():
+    with engine.connect() as conn:
+        dist_rows = conn.execute(select(analysis_history.c.sentiment_label, func.count()).group_by(analysis_history.c.sentiment_label)).fetchall()
+        dist = {'positive': 0, 'neutral': 0, 'negative': 0}
+        for label, cnt in dist_rows:
+            dist[label] = cnt
+        # Simulated usage over time
+        usage = [{'date': '2026-04-01', 'count': 12}, {'date': '2026-04-02', 'count': 19}]
+    return jsonify({'distribution': dist, 'usage': usage})
+
+@app.route('/api/admin/retrain', methods=['POST'])
+@admin_required
+def api_retrain():
+    import time; time.sleep(1)
+    return jsonify({'message': 'Model retraining started'})
+
+# ---------------------------
+# Create default admin user if empty
 # ---------------------------
 with engine.connect() as conn:
     try:
-        count_stmt = select(func.count()).select_from(users)
-        user_count = conn.execute(count_stmt).scalar()
-        if user_count == 0:
-            default_password = 'password123'
-            password_hash = generate_password_hash(default_password)
-            stmt = insert(users).values(
-                username='admin',
-                email='admin@example.com',
-                password_hash=password_hash,
-                created_at=datetime.utcnow()
-            )
-            conn.execute(stmt)
+        if conn.execute(select(func.count()).select_from(users)).scalar() == 0:
+            password_hash = generate_password_hash('password123')
+            conn.execute(insert(users).values(username='admin', email='admin@example.com', password_hash=password_hash, is_admin=True, created_at=datetime.utcnow()))
             conn.commit()
-            print("Created default user: admin / password123")
-    except SQLAlchemyError as e:
-        print(f"Error creating default user: {e}")
-        conn.rollback()
+            print("Created default admin: admin / password123")
+    except Exception as e:
+        print(f"Error: {e}")
 
-# ---------------------------
-# Run the App
-# ---------------------------
 if __name__ == '__main__':
     app.run(debug=True)

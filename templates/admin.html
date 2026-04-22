@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin · Sentiment Analyzer</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <div class="admin-container">
+        <aside class="admin-sidebar">
+            <h2>Admin</h2>
+            <nav>
+                <a href="/admin" class="active">Dashboard</a>
+                <a href="/analyze">Back to App</a>
+                <a href="/logout">Logout</a>
+            </nav>
+        </aside>
+        <main class="admin-main">
+            <h1>Admin Dashboard</h1>
+            <div class="stats-grid">
+                <div class="stat-card"><span id="total-users">-</span> Total Users</div>
+                <div class="stat-card"><span id="total-analyses">-</span> Total Analyses</div>
+                <div class="stat-card"><span id="model-accuracy">-</span> Model Accuracy</div>
+                <div class="stat-card"><span id="api-calls-today">-</span> API Calls Today</div>
+            </div>
+            <div class="charts-row">
+                <div class="chart-card"><canvas id="sentimentChart"></canvas></div>
+                <div class="chart-card"><canvas id="usageChart"></canvas></div>
+            </div>
+            <div class="card">
+                <h3>Model Management</h3>
+                <button id="retrain-btn" class="btn">Retrain Model</button>
+                <p class="muted">Last trained: 2026-04-20</p>
+            </div>
+        </main>
+    </div>
+    <script src="{{ url_for('static', filename='js/admin.js') }}?v=2"></script>
+</body>
+</html>

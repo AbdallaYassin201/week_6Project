@@ -1,0 +1,16 @@
+<aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+        <h2>Sentiment</h2>
+        <p>Analyzer Pro</p>
+    </div>
+    <nav class="sidebar-nav">
+        <a href="{{ url_for('analyze_page') }}" class="{{ 'active' if request.endpoint == 'analyze_page' }}">📊 Dashboard</a>
+        <a href="{{ url_for('history_page') }}" class="{{ 'active' if request.endpoint == 'history_page' }}">📋 History</a>
+        <a href="{{ url_for('profile_page') }}" class="{{ 'active' if request.endpoint == 'profile_page' }}">👤 Profile</a>
+        {% if user.is_admin %}
+        <a href="{{ url_for('admin_dashboard') }}">⚙️ Admin</a>
+        {% endif %}
+        <a href="{{ url_for('logout') }}">🚪 Logout</a>
+    </nav>
+    <div class="sidebar-footer">© Abdalla Odeh</div>
+</aside>
