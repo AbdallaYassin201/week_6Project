@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>History · Sentiment Analyzer</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <header>
+        <nav>
+            <a href="{{ url_for('analyze') }}">📊 Analyze</a>
+            <a href="{{ url_for('history') }}">📋 History</a>
+            <a href="{{ url_for('profile') }}">👤 Profile</a>
+            <a href="{{ url_for('logout') }}">🚪 Logout</a>
+        </nav>
+    </header>
+    <main>
+        <section class="history-section">
+            <h2>📜 Analysis History</h2>
+            <div class="filters">
+                <label for="filter-sentiment">🔍 Filter by sentiment:</label>
+                <select id="filter-sentiment" onchange="window.location.href='?sentiment='+this.value">
+                    <option value="all" {% if filter_sentiment == 'all' %}selected{% endif %}>All</option>
+                    <option value="positive" {% if filter_sentiment == 'positive' %}selected{% endif %}>😊 Positive</option>
+                    <option value="negative" {% if filter_sentiment == 'negative' %}selected{% endif %}>😠 Negative</option>
+                    <option value="neutral" {% if filter_sentiment == 'neutral' %}selected{% endif %}>😐 Neutral</option>
+                </select>
+            </div>
+            <table class="history-table">
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Text</th>
+                        <th>Sentiment</th>
+                        <th>Confidence</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for analysis in analyses %}
+                    <tr>
+                        <td>{{ analysis.analysis_timestamp.strftime('%Y-%m-%d %H:%M') }}</td>
+                        <td>{{ analysis.input_text[:50] }}{% if analysis.input_text|length > 50 %}…{% endif %}</td>
+                        <td><span class="sentiment-{{ analysis.sentiment_label }}">{{ analysis.sentiment_label | capitalize }}</span></td>
+                        <td>{{ (analysis.confidence_score * 100) | round(2) }}%</td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="4" style="text-align: center; padding: 2rem;">✨ No analyses yet. Start by analyzing some text!</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </section>
+    </main>
+    <footer>
+        <p>© 2026 Sentiment Analyzer · Insights at a glance</p>
+    </footer>
+</body>
+</html>

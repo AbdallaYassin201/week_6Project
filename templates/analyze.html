@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Analyze · Sentiment Analyzer</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <header>
+        <nav>
+            <a href="{{ url_for('analyze') }}">📊 Analyze</a>
+            <a href="{{ url_for('history') }}">📋 History</a>
+            <a href="{{ url_for('profile') }}">👤 Profile</a>
+            <a href="{{ url_for('logout') }}">🚪 Logout</a>
+        </nav>
+    </header>
+    <main>
+        <section class="analysis-section">
+            <h2>Sentiment Analysis</h2>
+            <form method="POST" action="{{ url_for('analyze') }}">
+                <textarea name="text" placeholder="Paste or type text to analyze sentiment…" rows="5" required>{{ result.text if result else '' }}</textarea>
+                <button type="submit" class="btn">✨ Analyze Now</button>
+            </form>
+            {% if result %}
+            <div class="results-area">
+                <h3>Analysis Result</h3>
+                <p style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                    <strong>Sentiment:</strong> 
+                    <span class="sentiment-{{ result.label }}">{{ result.label | capitalize }}</span>
+                </p>
+                <p><strong>Confidence:</strong> {{ (result.confidence * 100) | round(2) }}%</p>
+            </div>
+            {% endif %}
+        </section>
+    </main>
+    <footer>
+        <p>© 2026 Sentiment Analyzer · Insights at a glance</p>
+    </footer>
+</body>
+</html>
